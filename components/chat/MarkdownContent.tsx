@@ -5,7 +5,7 @@ interface MarkdownContentProps {
 }
 
 const INLINE_TOKEN_REGEX =
-  /(`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*\*[^*]+?\*\*\*|\*\*[^*]+?\*\*|__[^_]+?__|(?<!\*)\*[^*\n]+?\*(?!\*)|(?<![a-zA-Z0-9])_[^_\n]+?_(?![a-zA-Z0-9]))/g;
+  /(`[^`]+`|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*\*[^*]+?\*\*\*|\*\*[^*]+?\*\*|__[^_]+?__|(?<!\*)\*[^*\n]+?\*(?!\*)|(?<![a-zA-Z0-9])_[^_\n]+?_(?![a-zA-Z0-9]))/g;
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const parts = text.split(INLINE_TOKEN_REGEX);
@@ -24,6 +24,30 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         >
           {part.slice(1, -1)}
         </code>,
+      );
+      return;
+    }
+
+    // Markdown image ![alt](https://...)
+    const imgMatch = part.match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (imgMatch) {
+      const altText = imgMatch[1].trim() || "Product image";
+      const imgUrl = imgMatch[2];
+      nodes.push(
+        <a
+          key={key}
+          href={imgUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="my-2 inline-block max-w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={imgUrl}
+            alt={altText}
+            className="max-h-56 w-full object-contain bg-white"
+          />
+        </a>,
       );
       return;
     }
