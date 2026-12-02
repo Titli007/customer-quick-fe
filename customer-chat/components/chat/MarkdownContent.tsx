@@ -5,7 +5,7 @@ interface MarkdownContentProps {
 }
 
 const INLINE_TOKEN_REGEX =
-  /(`[^`]+`|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*\*[^*]+?\*\*\*|\*\*[^*]+?\*\*|__[^_]+?__|(?<!\*)\*[^*\n]+?\*(?!\*)|(?<![a-zA-Z0-9])_[^_\n]+?_(?![a-zA-Z0-9]))/g;
+  /(`[^`]+`|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*\*(?:(?!\*\*\*).)+?\*\*\*|\*\*(?:(?!\*\*).)+?\*\*|__[^_]+?__|(?<!\*)\*[^*\n]+?\*(?!\*)|(?<![a-zA-Z0-9])_[^_\n]+?_(?![a-zA-Z0-9]))/g;
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const parts = text.split(INLINE_TOKEN_REGEX);
@@ -45,7 +45,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           <img
             src={imgUrl}
             alt={altText}
-            className="max-h-56 w-full object-contain bg-white"
+            className="max-h-56 w-full bg-white object-contain"
           />
         </a>,
       );
@@ -72,7 +72,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     // Bold + Italic ***text***
     if (part.startsWith("***") && part.endsWith("***") && part.length > 6) {
       nodes.push(
-        <strong key={key} className="font-semibold">
+        <strong key={key} className="font-semibold text-slate-900">
           <em>{renderInline(part.slice(3, -3), key)}</em>
         </strong>,
       );
@@ -229,4 +229,3 @@ export default function MarkdownContent({ content }: MarkdownContentProps) {
 
   return <div className="space-y-2 break-words">{blocks}</div>;
 }
-

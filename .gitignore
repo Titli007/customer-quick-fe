@@ -3,10 +3,16 @@
 /.pnp
 .pnp.*
 
+# testing
+**/coverage/
+
 # next.js
 **/.next/
 **/out/
 **/build/
+
+# vercel
+**/.vercel/
 
 # misc
 .DS_Store
@@ -24,3 +30,5 @@ yarn-error.log*
 # typescript
 **/*.tsbuildinfo
 **/next-env.d.ts
+
+/notes.txt
