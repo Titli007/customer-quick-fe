@@ -1,14 +1,12 @@
 # dependencies
-/node_modules
+**/node_modules/
 /.pnp
 .pnp.*
 
 # next.js
-/.next/
-/out/
-
-# production
-/build
+**/.next/
+**/out/
+**/build/
 
 # misc
 .DS_Store
@@ -20,9 +18,9 @@ yarn-debug.log*
 yarn-error.log*
 
 # env files
-.env*
+**/.env*
+!**/.env.example
 
 # typescript
-*.tsbuildinfo
-next-env.d.ts
-
+**/*.tsbuildinfo
+**/next-env.d.ts
