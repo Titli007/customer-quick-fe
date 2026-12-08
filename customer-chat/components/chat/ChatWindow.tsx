@@ -18,6 +18,11 @@ import {
   DEFAULT_TENANT_ID,
   getOrCreateVisitorId,
 } from "@/lib/chat-storage";
+import {
+  createChatWebSocketClient,
+  type ConversationLiveStatus,
+  type WsConnectionStatus,
+} from "@/lib/chat-ws";
 
 interface ChatWindowProps {
   conversationId: string;
@@ -51,6 +56,36 @@ function mapApiMessage(
   };
 }
 
+function upsertChatMessage(
+  prev: ChatMessage[],
+  incoming: ChatMessage,
+): ChatMessage[] {
+  const existingIdx = prev.findIndex((m) => m.id === incoming.id);
+  if (existingIdx !== -1) {
+    const next = [...prev];
+    const existing = next[existingIdx];
+    next[existingIdx] = {
+      ...existing,
+      ...incoming,
+      products: incoming.products?.length ? incoming.products : existing.products,
+    };
+    return next;
+  }
+
+  if (incoming.role === "user") {
+    const tempIdx = prev.findIndex(
+      (m) => m.id.startsWith("temp-user-") && m.content === incoming.content,
+    );
+    if (tempIdx !== -1) {
+      const next = [...prev];
+      next[tempIdx] = incoming;
+      return next;
+    }
+  }
+
+  return [...prev, incoming];
+}
+
 export default function ChatWindow({ conversationId }: ChatWindowProps) {
   const router = useRouter();
   const [visitorId, setVisitorId] = useState<string>("");
@@ -58,6 +93,11 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSending, setIsSending] = useState<boolean>(false);
+  const [isRemoteAiResponding, setIsRemoteAiResponding] =
+    useState<boolean>(false);
+  const [conversationStatus, setConversationStatus] =
+    useState<ConversationLiveStatus>("active");
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
   const [isCreatingConvo, setIsCreatingConvo] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +144,68 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
     };
   }, [conversationId]);
 
+  useEffect(() => {
+    if (!visitorId || !conversationId) return;
+
+    const client = createChatWebSocketClient({
+      tenantId: DEFAULT_TENANT_ID,
+      visitorId,
+      conversationId,
+      onStatusChange: setWsStatus,
+      onReady: (initialStatuses) => {
+        const status = initialStatuses[conversationId] || "active";
+        setConversationStatus(status);
+        setIsRemoteAiResponding(status === "ai_responding");
+      },
+      onMessageCreated: (eventConvId, payload) => {
+        if (eventConvId !== conversationId) return;
+        const incoming = mapApiMessage(payload.message, payload.products);
+        setMessages((prev) => upsertChatMessage(prev, incoming));
+        if (incoming.role === "assistant") {
+          setIsRemoteAiResponding(false);
+        }
+      },
+      onConversationCreated: (payload) => {
+        const created = payload.conversation;
+        setConversations((prev) => {
+          if (
+            prev.some((c) => c.conversation_id === created.conversation_id)
+          ) {
+            return prev;
+          }
+          return [created, ...prev];
+        });
+      },
+      onConversationStatusUpdated: (payload) => {
+        if (payload.conversation_id !== conversationId) return;
+        setConversationStatus(payload.status);
+        setIsRemoteAiResponding(payload.status === "ai_responding");
+      },
+      onReconnect: () => {
+        getConversationMessages(conversationId)
+          .then((latest) => {
+            setMessages((prev) => {
+              let merged = prev;
+              for (const m of latest) {
+                merged = upsertChatMessage(merged, mapApiMessage(m));
+              }
+              return merged;
+            });
+          })
+          .catch(() => {
+            // Keep existing messages if reconnect sync fails
+          });
+      },
+      onError: (detail) => {
+        setError(detail);
+      },
+    });
+
+    return () => {
+      client.close();
+    };
+  }, [visitorId, conversationId]);
+
   const handleNewConversation = async () => {
     if (isCreatingConvo) return;
     setIsCreatingConvo(true);
@@ -148,11 +250,11 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
         response.products,
       );
 
-      setMessages((prev) => [
-        ...prev.filter((m) => m.id !== tempId),
-        savedUser,
-        savedAssistant,
-      ]);
+      setMessages((prev) => {
+        let next = upsertChatMessage(prev, savedUser);
+        next = upsertChatMessage(next, savedAssistant);
+        return next;
+      });
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
       setError(
@@ -181,10 +283,38 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
               <h1 className="text-base font-semibold text-slate-900">
                 CustomerQuick
               </h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                Online
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  wsStatus === "connected"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : wsStatus === "reconnecting" || wsStatus === "connecting"
+                      ? "bg-amber-50 text-amber-700"
+                      : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    wsStatus === "connected"
+                      ? "bg-emerald-500"
+                      : wsStatus === "reconnecting" ||
+                          wsStatus === "connecting"
+                        ? "animate-pulse bg-amber-500"
+                        : "bg-slate-400"
+                  }`}
+                />
+                {wsStatus === "connected"
+                  ? "Live"
+                  : wsStatus === "reconnecting"
+                    ? "Reconnecting..."
+                    : wsStatus === "connecting"
+                      ? "Connecting..."
+                      : "Offline"}
               </span>
+              {conversationStatus === "resolved" && (
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                  Resolved
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500">
               Tenant: {DEFAULT_TENANT_ID}
@@ -242,7 +372,7 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
       <MessageList
         messages={messages}
         isLoading={isLoading}
-        isSending={isSending}
+        isSending={isSending || isRemoteAiResponding}
       />
 
       {/* Input Bar */}

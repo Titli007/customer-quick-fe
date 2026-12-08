@@ -12,6 +12,7 @@ import {
   type TenantInfo,
 } from "@/lib/admin-api";
 import { getActiveTenantId } from "@/lib/admin-storage";
+import { createAdminWebSocketClient } from "@/lib/admin-ws";
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return "";
@@ -67,6 +68,39 @@ export default function DashboardOverviewPage() {
 
     return () => {
       active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const tenantId = getActiveTenantId();
+
+    const client = createAdminWebSocketClient({
+      tenantId,
+      onConversationCreated: (payload) => {
+        if (!active) return;
+        const created = payload.conversation;
+        setConversations((prev) => {
+          if (prev.some((c) => c.conversation_id === created.conversation_id)) {
+            return prev;
+          }
+          return [created, ...prev];
+        });
+      },
+      onReconnect: () => {
+        getTenantConversations(tenantId)
+          .then((data) => {
+            if (active) setConversations(data);
+          })
+          .catch(() => {
+            // Keep existing dashboard conversations on transient error
+          });
+      },
+    });
+
+    return () => {
+      active = false;
+      client.close();
     };
   }, []);
 

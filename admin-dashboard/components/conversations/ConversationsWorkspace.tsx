@@ -1,13 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ConversationThread from "./ConversationThread";
 import {
   getTenantConversations,
   type AdminConversation,
 } from "@/lib/admin-api";
 import { getActiveTenantId } from "@/lib/admin-storage";
+import {
+  createAdminWebSocketClient,
+  type AdminWebSocketClient,
+  type AdminWsMessageCreatedData,
+  type ConversationLiveStatus,
+  type WsConnectionStatus,
+} from "@/lib/admin-ws";
 
 interface ConversationsWorkspaceProps {
   activeConversationId?: string;
@@ -27,32 +34,133 @@ export default function ConversationsWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
+  const [statusByConversation, setStatusByConversation] = useState<
+    Record<string, ConversationLiveStatus>
+  >({});
+  const [liveEventsByConv, setLiveEventsByConv] = useState<
+    Record<string, AdminWsMessageCreatedData[]>
+  >({});
+  const [reconnectTick, setReconnectTick] = useState(0);
+
+  const wsClientRef = useRef<AdminWebSocketClient | null>(null);
+  const prevSubscribedRef = useRef<string | undefined>(undefined);
+  const conversationsRef = useRef<AdminConversation[]>([]);
+  conversationsRef.current = conversations;
 
   useEffect(() => {
     let active = true;
     const tenantId = getActiveTenantId();
 
-    getTenantConversations(tenantId)
-      .then((data) => {
-        if (active) setConversations(data);
-      })
-      .catch((err) => {
-        if (active) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Failed to load conversations.",
-          );
+    const loadConversations = () => {
+      getTenantConversations(tenantId)
+        .then((data) => {
+          if (active) setConversations(data);
+        })
+        .catch((err) => {
+          if (active) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Failed to load conversations.",
+            );
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
+
+    loadConversations();
+
+    const client = createAdminWebSocketClient({
+      tenantId,
+      conversationId: activeConversationId,
+      onStatusChange: (status) => {
+        if (active) setWsStatus(status);
+      },
+      onReady: (initialStatuses) => {
+        if (!active) return;
+        setStatusByConversation((prev) => ({ ...initialStatuses, ...prev }));
+      },
+      onConversationCreated: (payload) => {
+        if (!active) return;
+        const created = payload.conversation;
+        setConversations((prev) => {
+          if (prev.some((c) => c.conversation_id === created.conversation_id)) {
+            return prev;
+          }
+          return [created, ...prev];
+        });
+        setStatusByConversation((prev) => ({
+          ...prev,
+          [created.conversation_id]: payload.status || "active",
+        }));
+      },
+      onConversationStatusUpdated: (payload) => {
+        if (!active) return;
+        setStatusByConversation((prev) => ({
+          ...prev,
+          [payload.conversation_id]: payload.status,
+        }));
+      },
+      onMessageCreated: (convId, payload) => {
+        if (!active) return;
+        setLiveEventsByConv((prev) => {
+          const existing = prev[convId] || [];
+          if (
+            existing.some(
+              (ev) => ev.message.message_id === payload.message.message_id,
+            )
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [convId]: [...existing, payload],
+          };
+        });
+
+        // If message arrived for a conversation created just before WS attached, refresh list
+        if (
+          !conversationsRef.current.some((c) => c.conversation_id === convId)
+        ) {
+          loadConversations();
         }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      },
+      onReconnect: () => {
+        if (!active) return;
+        setReconnectTick((t) => t + 1);
+        loadConversations();
+      },
+      onError: (detail) => {
+        if (active) setError(detail);
+      },
+    });
+
+    wsClientRef.current = client;
+    prevSubscribedRef.current = activeConversationId;
 
     return () => {
       active = false;
+      wsClientRef.current = null;
+      client.close();
     };
   }, []);
+
+  useEffect(() => {
+    const client = wsClientRef.current;
+    if (!client) return;
+
+    const prevId = prevSubscribedRef.current;
+    if (prevId && prevId !== activeConversationId) {
+      client.unsubscribe(prevId);
+    }
+    if (activeConversationId && activeConversationId !== prevId) {
+      client.subscribe(activeConversationId);
+    }
+    prevSubscribedRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -79,9 +187,38 @@ export default function ConversationsWorkspace({
       >
         <div className="border-b border-slate-200 p-4">
           <div className="flex items-center justify-between">
-            <h1 className="text-base font-semibold text-slate-900">
-              Conversations
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-semibold text-slate-900">
+                Conversations
+              </h1>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  wsStatus === "connected"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : wsStatus === "reconnecting" || wsStatus === "connecting"
+                      ? "bg-amber-50 text-amber-700"
+                      : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    wsStatus === "connected"
+                      ? "bg-emerald-500"
+                      : wsStatus === "reconnecting" ||
+                          wsStatus === "connecting"
+                        ? "animate-pulse bg-amber-500"
+                        : "bg-slate-400"
+                  }`}
+                />
+                {wsStatus === "connected"
+                  ? "Live"
+                  : wsStatus === "reconnecting"
+                    ? "Reconnecting"
+                    : wsStatus === "connecting"
+                      ? "Connecting"
+                      : "Offline"}
+              </span>
+            </div>
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
               {filtered.length}
             </span>
@@ -115,6 +252,8 @@ export default function ConversationsWorkspace({
               const title =
                 conv.conversation_name ||
                 `Chat-${conv.visitor_id.slice(0, 8)}`;
+              const liveStatus =
+                statusByConversation[conv.conversation_id] || "active";
 
               return (
                 <Link
@@ -126,9 +265,20 @@ export default function ConversationsWorkspace({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900">
-                        {title}
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-semibold text-slate-900">
+                          {title}
+                        </p>
+                        {liveStatus === "ai_responding" ? (
+                          <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                            AI replying
+                          </span>
+                        ) : liveStatus === "resolved" ? (
+                          <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            Resolved
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
                         Visitor: {conv.visitor_id}
                       </p>
@@ -159,6 +309,20 @@ export default function ConversationsWorkspace({
             <ConversationThread
               key={activeConversation.conversation_id}
               conversation={activeConversation}
+              liveEvents={
+                liveEventsByConv[activeConversation.conversation_id] || []
+              }
+              liveStatus={
+                statusByConversation[activeConversation.conversation_id] ||
+                "active"
+              }
+              reconnectTick={reconnectTick}
+              onUpdateStatus={(status) => {
+                wsClientRef.current?.updateConversationStatus(
+                  activeConversation.conversation_id,
+                  status,
+                );
+              }}
             />
           </>
         ) : activeConversationId && !loading ? (
