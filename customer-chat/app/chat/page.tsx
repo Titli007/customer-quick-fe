@@ -7,9 +7,10 @@ import {
   getVisitorConversations,
 } from "@/lib/chat-api";
 import {
-  DEFAULT_TENANT_ID,
+  chatPath,
   getOrCreateVisitorId,
   getStoredVisitorId,
+  resolveTenantId,
 } from "@/lib/chat-storage";
 
 const inflightInit = new Map<string, Promise<string>>();
@@ -55,15 +56,18 @@ export default function ChatIndexPage() {
     async function initSession() {
       try {
         setError(null);
+        const tenantId = resolveTenantId(
+          new URLSearchParams(window.location.search).get("tenant"),
+        );
         const existingVisitorId = getStoredVisitorId();
         const visitorId = existingVisitorId || getOrCreateVisitorId();
         const conversationId = await resolveOrCreateConversation(
-          DEFAULT_TENANT_ID,
+          tenantId,
           visitorId,
           Boolean(existingVisitorId),
         );
         if (active) {
-          router.replace(`/chat/${conversationId}`);
+          router.replace(chatPath(conversationId, tenantId));
         }
       } catch (err) {
         if (active) {

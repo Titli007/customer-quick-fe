@@ -15,7 +15,7 @@ import {
   type ProductCard,
 } from "@/lib/chat-api";
 import {
-  DEFAULT_TENANT_ID,
+  chatPath,
   getOrCreateVisitorId,
 } from "@/lib/chat-storage";
 import {
@@ -26,6 +26,7 @@ import {
 
 interface ChatWindowProps {
   conversationId: string;
+  tenantId: string;
 }
 
 function formatTimestamp(iso?: string | null): string {
@@ -86,7 +87,10 @@ function upsertChatMessage(
   return [...prev, incoming];
 }
 
-export default function ChatWindow({ conversationId }: ChatWindowProps) {
+export default function ChatWindow({
+  conversationId,
+  tenantId,
+}: ChatWindowProps) {
   const router = useRouter();
   const [visitorId, setVisitorId] = useState<string>("");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -115,7 +119,7 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
 
       const [messagesResult, convosResult] = await Promise.allSettled([
         getConversationMessages(conversationId),
-        getVisitorConversations(DEFAULT_TENANT_ID, currentVisitorId),
+        getVisitorConversations(tenantId, currentVisitorId),
       ]);
 
       if (!active) return;
@@ -142,13 +146,13 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
     return () => {
       active = false;
     };
-  }, [conversationId]);
+  }, [conversationId, tenantId]);
 
   useEffect(() => {
     if (!visitorId || !conversationId) return;
 
     const client = createChatWebSocketClient({
-      tenantId: DEFAULT_TENANT_ID,
+      tenantId,
       visitorId,
       conversationId,
       onStatusChange: setWsStatus,
@@ -204,7 +208,7 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
     return () => {
       client.close();
     };
-  }, [visitorId, conversationId]);
+  }, [visitorId, conversationId, tenantId]);
 
   const handleNewConversation = async () => {
     if (isCreatingConvo) return;
@@ -214,10 +218,10 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
     try {
       const activeVisitorId = visitorId || getOrCreateVisitorId();
       const created = await createConversation(
-        DEFAULT_TENANT_ID,
+        tenantId,
         activeVisitorId,
       );
-      router.push(`/chat/${created.conversation_id}`);
+      router.push(chatPath(created.conversation_id, tenantId));
     } catch (err) {
       setError(
         err instanceof Error
@@ -317,7 +321,7 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
               )}
             </div>
             <p className="text-xs text-slate-500">
-              Tenant: {DEFAULT_TENANT_ID}
+              Tenant: {tenantId}
               {visitorId ? ` • Visitor: ${visitorId.slice(0, 8)}` : ""}
             </p>
           </div>
@@ -328,7 +332,7 @@ export default function ChatWindow({ conversationId }: ChatWindowProps) {
             <select
               aria-label="Select conversation"
               value={conversationId}
-              onChange={(e) => router.push(`/chat/${e.target.value}`)}
+              onChange={(e) => router.push(chatPath(e.target.value, tenantId))}
               className="max-w-[160px] rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
             >
               {conversations.map((conv, idx) => (
