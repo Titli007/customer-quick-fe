@@ -1,8 +1,32 @@
+export type TenantStatus = "processing" | "ready" | "failed";
+
 export interface TenantInfo {
   tenant_id: string;
   tenant_name: string;
   domain?: string | null;
   created_at?: string | null;
+  description?: string | null;
+  status?: TenantStatus;
+  ingestion_error?: string | null;
+  ready_at?: string | null;
+}
+
+export interface IngestionStatus {
+  tenant_id: string;
+  status: TenantStatus;
+  total: number;
+  processed: number;
+  chunks: number;
+  error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface TenantRegistration {
+  tenant: TenantInfo;
+  ingestion: IngestionStatus;
+  embed_url: string;
+  iframe_snippet: string;
 }
 
 export interface AdminConversation {
@@ -43,10 +67,13 @@ const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  // FormData bodies need the browser to set the multipart boundary itself
+  const isFormData =
+    typeof FormData !== "undefined" && init?.body instanceof FormData;
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
-      "Content-Type": "application/json",
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
       ...(init?.headers || {}),
     },
     cache: "no-store",
@@ -72,6 +99,55 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function getTenant(tenantId: string): Promise<TenantInfo> {
   return requestJson<TenantInfo>(`/tenants/${encodeURIComponent(tenantId)}`);
+}
+
+export async function listTenants(): Promise<TenantInfo[]> {
+  return requestJson<TenantInfo[]>("/tenants");
+}
+
+export async function registerTenant(payload: {
+  tenant_name: string;
+  domain?: string;
+  description?: string;
+  tenant_id?: string;
+  knowledge_file: File;
+}): Promise<TenantRegistration> {
+  const form = new FormData();
+  form.append("tenant_name", payload.tenant_name);
+  if (payload.domain) form.append("domain", payload.domain);
+  if (payload.description) form.append("description", payload.description);
+  if (payload.tenant_id) form.append("tenant_id", payload.tenant_id);
+  form.append("knowledge_file", payload.knowledge_file);
+  return requestJson<TenantRegistration>("/tenants/register", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function getIngestionStatus(
+  tenantId: string,
+): Promise<IngestionStatus> {
+  return requestJson<IngestionStatus>(
+    `/tenants/${encodeURIComponent(tenantId)}/ingestion-status`,
+  );
+}
+
+export async function retryIngestion(
+  tenantId: string,
+): Promise<IngestionStatus> {
+  return requestJson<IngestionStatus>(
+    `/tenants/${encodeURIComponent(tenantId)}/ingestion/retry`,
+    { method: "POST" },
+  );
+}
+
+/** Chat widget URL for a tenant (same as the backend's CHAT_WIDGET_URL). */
+export const CHAT_WIDGET_URL = (
+  process.env.NEXT_PUBLIC_CHAT_WIDGET_URL || "http://localhost:3000"
+).replace(/\/+$/, "");
+
+export function tenantIframeSnippet(tenantId: string): string {
+  return `<iframe src="${CHAT_WIDGET_URL}/chat?tenant=${encodeURIComponent(tenantId)}" title="CustomerQuick Chat" style="width:380px;height:600px;border:0"></iframe>`;
 }
 
 export async function getTenantConversations(
