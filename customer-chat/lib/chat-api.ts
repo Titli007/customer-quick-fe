@@ -47,7 +47,8 @@ export interface ProductCard {
 
 export interface SendMessageApiResponse {
   user_message: ApiMessage;
-  ai_response: ApiMessage;
+  /** null while a human agent has taken over (the AI did not reply) */
+  ai_response: ApiMessage | null;
   routing?: {
     route?: string;
     reason?: string;

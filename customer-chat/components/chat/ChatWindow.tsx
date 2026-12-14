@@ -47,7 +47,10 @@ function mapApiMessage(
   msg: ApiMessage,
   products?: ProductCard[],
 ): ChatMessage {
-  const role: MessageRole = msg.role === "user" ? "user" : "assistant";
+  const role: MessageRole =
+    msg.role === "user" || msg.role === "agent" || msg.role === "system"
+      ? msg.role
+      : "assistant";
   return {
     id: msg.message_id,
     role,
@@ -248,15 +251,22 @@ export default function ChatWindow({
 
     try {
       const response = await sendConversationMessage(conversationId, content);
+      console.log("this this this", response)
       const savedUser = mapApiMessage(response.user_message);
-      const savedAssistant = mapApiMessage(
-        response.ai_response,
-        response.products,
-      );
+      const aiResponse = response.ai_response;
+      if (!aiResponse) {
+        // A human agent has the chat: their reply will arrive over the WebSocket
+        console.log("[handoff] no AI reply, a human agent is handling this chat");
+      }
 
       setMessages((prev) => {
         let next = upsertChatMessage(prev, savedUser);
-        next = upsertChatMessage(next, savedAssistant);
+        if (aiResponse) {
+          next = upsertChatMessage(
+            next,
+            mapApiMessage(aiResponse, response.products),
+          );
+        }
         return next;
       });
     } catch (err) {

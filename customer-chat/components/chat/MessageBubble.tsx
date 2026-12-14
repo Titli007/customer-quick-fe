@@ -18,7 +18,18 @@ function formatPriceRange(
 }
 
 export default function MessageBubble({ message }: MessageBubbleProps) {
+  if (message.role === "system") {
+    return (
+      <div className="flex w-full justify-center">
+        <span className="rounded-full bg-slate-200/70 px-3 py-1 text-[11px] font-medium text-slate-600">
+          {message.content}
+        </span>
+      </div>
+    );
+  }
+
   const isUser = message.role === "user";
+  const isAgent = message.role === "agent";
   const products = !isUser && message.products ? message.products : [];
 
   return (
@@ -30,9 +41,11 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
       {!isUser && (
         <div
           aria-hidden="true"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white shadow-sm"
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white shadow-sm ${
+            isAgent ? "bg-violet-600" : "bg-indigo-600"
+          }`}
         >
-          CQ
+          {isAgent ? "AG" : "CQ"}
         </div>
       )}
 
@@ -104,7 +117,8 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
         )}
 
         <span className="mt-1 px-1 text-[11px] text-slate-400">
-          {isUser ? "You" : "Assistant"} • {message.timestamp}
+          {isUser ? "You" : isAgent ? "Support agent" : "Assistant"} •{" "}
+          {message.timestamp}
         </span>
       </div>
     </div>
