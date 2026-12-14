@@ -222,6 +222,9 @@ export function createAdminWebSocketClient(
               ConversationLiveStatus
             >;
             options.onReady?.(statuses);
+            if (currentConversationId) {
+              sendJson({ action: "subscribe", conversation_id: currentConversationId });
+            }
             break;
           }
           case "message.created": {

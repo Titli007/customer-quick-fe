@@ -35,6 +35,8 @@ export interface AdminConversation {
   tenant_id?: string | null;
   conversation_name?: string | null;
   created_at?: string | null;
+  /** "ai" = AI answers the customer, "human" = an admin has taken over */
+  handled_by?: string;
 }
 
 export interface AdminMessage {
@@ -163,6 +165,45 @@ export async function getConversationMessages(
 ): Promise<AdminMessage[]> {
   return requestJson<AdminMessage[]>(
     `/conversations/${encodeURIComponent(conversationId)}/messages`,
+  );
+}
+
+export interface HandlerUpdate {
+  conversation_id: string;
+  handled_by: string;
+}
+
+/** Admin presses "Take over": the AI stops answering this conversation. */
+export async function takeOverConversation(
+  tenantId: string,
+  conversationId: string,
+): Promise<HandlerUpdate> {
+  return requestJson<HandlerUpdate>(
+    `/tenants/${encodeURIComponent(tenantId)}/conversations/${encodeURIComponent(conversationId)}/takeover`,
+    { method: "POST" },
+  );
+}
+
+/** Admin presses "Leave": the AI answers again. */
+export async function releaseConversation(
+  tenantId: string,
+  conversationId: string,
+): Promise<HandlerUpdate> {
+  return requestJson<HandlerUpdate>(
+    `/tenants/${encodeURIComponent(tenantId)}/conversations/${encodeURIComponent(conversationId)}/release`,
+    { method: "POST" },
+  );
+}
+
+/** Admin's own reply to the customer (saved with role "agent" by the backend). */
+export async function sendAgentMessage(
+  tenantId: string,
+  conversationId: string,
+  message: string,
+): Promise<AdminMessage> {
+  return requestJson<AdminMessage>(
+    `/tenants/${encodeURIComponent(tenantId)}/conversations/${encodeURIComponent(conversationId)}/agent-messages`,
+    { method: "POST", body: JSON.stringify({ message }) },
   );
 }
 

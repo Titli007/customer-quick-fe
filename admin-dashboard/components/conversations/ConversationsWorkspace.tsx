@@ -5,9 +5,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import ConversationThread from "./ConversationThread";
 import {
   getTenantConversations,
+  listTenants,
   type AdminConversation,
+  type TenantInfo,
 } from "@/lib/admin-api";
-import { getActiveTenantId } from "@/lib/admin-storage";
 import {
   createAdminWebSocketClient,
   type AdminWebSocketClient,
@@ -34,7 +35,6 @@ export default function ConversationsWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("connecting");
   const [statusByConversation, setStatusByConversation] = useState<
     Record<string, ConversationLiveStatus>
   >({});
@@ -42,28 +42,49 @@ export default function ConversationsWorkspace({
     Record<string, AdminWsMessageCreatedData[]>
   >({});
   const [reconnectTick, setReconnectTick] = useState(0);
+  const [tenants, setTenants] = useState<TenantInfo[]>([]);
+  const [tenantFilter, setTenantFilter] = useState<string>("all");
+  const [wsStatusByTenant, setWsStatusByTenant] = useState<
+    Record<string, WsConnectionStatus>
+  >({});
 
-  const wsClientRef = useRef<AdminWebSocketClient | null>(null);
-  const prevSubscribedRef = useRef<string | undefined>(undefined);
+  // One admin socket per tenant (the backend scopes admin sockets by tenant)
+  const wsClientsRef = useRef<Record<string, AdminWebSocketClient>>({});
+  const prevSubscribedRef = useRef<
+    { conversationId: string; tenantId: string } | undefined
+  >(undefined);
   const conversationsRef = useRef<AdminConversation[]>([]);
   conversationsRef.current = conversations;
 
   useEffect(() => {
     let active = true;
-    const tenantId = getActiveTenantId();
 
-    const loadConversations = () => {
-      getTenantConversations(tenantId)
-        .then((data) => {
-          if (active) setConversations(data);
-        })
-        .catch((err) => {
-          if (active) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : "Failed to load conversations.",
-            );
+    const sortNewestFirst = (list: AdminConversation[]) =>
+      [...list].sort(
+        (a, b) =>
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime(),
+      );
+
+    // Load the conversations of every tenant and merge them into one list
+    const loadConversations = (tenantIds: string[]) => {
+      Promise.allSettled(tenantIds.map((id) => getTenantConversations(id)))
+        .then((results) => {
+          if (!active) return;
+          const merged: AdminConversation[] = [];
+          results.forEach((r, idx) => {
+            if (r.status === "fulfilled") {
+              merged.push(
+                ...r.value.map((c) => ({
+                  ...c,
+                  tenant_id: c.tenant_id || tenantIds[idx],
+                })),
+              );
+            }
+          });
+          setConversations(sortNewestFirst(merged));
+          if (results.every((r) => r.status === "rejected") && tenantIds.length) {
+            setError("Failed to load conversations.");
           }
         })
         .finally(() => {
@@ -71,107 +92,147 @@ export default function ConversationsWorkspace({
         });
     };
 
-    loadConversations();
-
-    const client = createAdminWebSocketClient({
-      tenantId,
-      conversationId: activeConversationId,
-      onStatusChange: (status) => {
-        if (active) setWsStatus(status);
-      },
-      onReady: (initialStatuses) => {
-        if (!active) return;
-        setStatusByConversation((prev) => ({ ...initialStatuses, ...prev }));
-      },
-      onConversationCreated: (payload) => {
-        if (!active) return;
-        const created = payload.conversation;
-        setConversations((prev) => {
-          if (prev.some((c) => c.conversation_id === created.conversation_id)) {
-            return prev;
+    const connectTenant = (tenantId: string, allTenantIds: string[]) =>
+      createAdminWebSocketClient({
+        tenantId,
+        onStatusChange: (status) => {
+          if (active) {
+            setWsStatusByTenant((prev) => ({ ...prev, [tenantId]: status }));
           }
-          return [created, ...prev];
-        });
-        setStatusByConversation((prev) => ({
-          ...prev,
-          [created.conversation_id]: payload.status || "active",
-        }));
-      },
-      onConversationStatusUpdated: (payload) => {
-        if (!active) return;
-        setStatusByConversation((prev) => ({
-          ...prev,
-          [payload.conversation_id]: payload.status,
-        }));
-      },
-      onMessageCreated: (convId, payload) => {
-        if (!active) return;
-        setLiveEventsByConv((prev) => {
-          const existing = prev[convId] || [];
-          if (
-            existing.some(
-              (ev) => ev.message.message_id === payload.message.message_id,
-            )
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            [convId]: [...existing, payload],
+        },
+        onReady: (initialStatuses) => {
+          if (!active) return;
+          setStatusByConversation((prev) => ({ ...initialStatuses, ...prev }));
+        },
+        onConversationCreated: (payload) => {
+          if (!active) return;
+          const created = {
+            ...payload.conversation,
+            tenant_id: payload.conversation.tenant_id || tenantId,
           };
-        });
+          setConversations((prev) => {
+            if (prev.some((c) => c.conversation_id === created.conversation_id)) {
+              return prev;
+            }
+            return [created, ...prev];
+          });
+          setStatusByConversation((prev) => ({
+            ...prev,
+            [created.conversation_id]: payload.status || "active",
+          }));
+        },
+        onConversationStatusUpdated: (payload) => {
+          if (!active) return;
+          setStatusByConversation((prev) => ({
+            ...prev,
+            [payload.conversation_id]: payload.status,
+          }));
+        },
+        onMessageCreated: (convId, payload) => {
+          if (!active) return;
+          setLiveEventsByConv((prev) => {
+            const existing = prev[convId] || [];
+            if (
+              existing.some(
+                (ev) => ev.message.message_id === payload.message.message_id,
+              )
+            ) {
+              return prev;
+            }
+            return { ...prev, [convId]: [...existing, payload] };
+          });
+          if (
+            !conversationsRef.current.some((c) => c.conversation_id === convId)
+          ) {
+            loadConversations(allTenantIds);
+          }
+        },
+        onReconnect: () => {
+          if (!active) return;
+          setReconnectTick((t) => t + 1);
+          loadConversations(allTenantIds);
+        },
+        onError: (detail) => {
+          if (active) setError(detail);
+        },
+      });
 
-        // If message arrived for a conversation created just before WS attached, refresh list
-        if (
-          !conversationsRef.current.some((c) => c.conversation_id === convId)
-        ) {
-          loadConversations();
-        }
-      },
-      onReconnect: () => {
+    listTenants()
+      .then((list) => {
         if (!active) return;
-        setReconnectTick((t) => t + 1);
-        loadConversations();
-      },
-      onError: (detail) => {
-        if (active) setError(detail);
-      },
-    });
-
-    wsClientRef.current = client;
-    prevSubscribedRef.current = activeConversationId;
+        setTenants(list);
+        const ids = list.map((t) => t.tenant_id);
+        loadConversations(ids);
+        for (const id of ids) {
+          wsClientsRef.current[id] = connectTenant(id, ids);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Failed to load tenants.");
+        setLoading(false);
+      });
 
     return () => {
       active = false;
-      wsClientRef.current = null;
-      client.close();
+      for (const client of Object.values(wsClientsRef.current)) client.close();
+      wsClientsRef.current = {};
     };
   }, []);
 
-  useEffect(() => {
-    const client = wsClientRef.current;
-    if (!client) return;
+  // Subscribe the open chat on the socket of the tenant it belongs to
+  const activeTenantId = conversations.find(
+    (c) => c.conversation_id === activeConversationId,
+  )?.tenant_id;
 
-    const prevId = prevSubscribedRef.current;
-    if (prevId && prevId !== activeConversationId) {
-      client.unsubscribe(prevId);
+  useEffect(() => {
+    const prev = prevSubscribedRef.current;
+    const next =
+      activeConversationId && activeTenantId
+        ? { conversationId: activeConversationId, tenantId: activeTenantId }
+        : undefined;
+    if (
+      prev?.conversationId === next?.conversationId &&
+      prev?.tenantId === next?.tenantId
+    ) {
+      return;
     }
-    if (activeConversationId && activeConversationId !== prevId) {
-      client.subscribe(activeConversationId);
-    }
-    prevSubscribedRef.current = activeConversationId;
-  }, [activeConversationId]);
+    if (prev) wsClientsRef.current[prev.tenantId]?.unsubscribe(prev.conversationId);
+    if (next) wsClientsRef.current[next.tenantId]?.subscribe(next.conversationId);
+    prevSubscribedRef.current = next;
+  }, [activeConversationId, activeTenantId, tenants]);
+
+  // One badge for all sockets: Live only when every tenant socket is connected
+  const wsStatus: WsConnectionStatus = useMemo(() => {
+    const values = Object.values(wsStatusByTenant);
+    if (values.length === 0) return "connecting";
+    if (values.every((v) => v === "connected")) return "connected";
+    if (values.some((v) => v === "reconnecting")) return "reconnecting";
+    if (values.some((v) => v === "connecting")) return "connecting";
+    return values.some((v) => v === "connected") ? "connected" : values[0];
+  }, [wsStatusByTenant]);
+
+  const tenantNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const t of tenants) map[t.tenant_id] = t.tenant_name || t.tenant_id;
+    return map;
+  }, [tenants]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
+    const byTenant =
+      tenantFilter === "all"
+        ? conversations
+        : conversations.filter((c) => c.tenant_id === tenantFilter);
+    if (!q) return byTenant;
+    return byTenant.filter(
       (conv) =>
+        (tenantNameById[conv.tenant_id || ""] || "").toLowerCase().includes(q) ||
         (conv.conversation_name || "").toLowerCase().includes(q) ||
         conv.visitor_id.toLowerCase().includes(q) ||
         conv.conversation_id.toLowerCase().includes(q),
     );
-  }, [conversations, search]);
+  }, [conversations, search, tenantFilter, tenantNameById]);
 
   const activeConversation = conversations.find(
     (c) => c.conversation_id === activeConversationId,
@@ -231,6 +292,37 @@ export default function ConversationsWorkspace({
             placeholder="Search conversations..."
             className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           />
+
+          {/* Tenant filter: all stores in one inbox, no switching */}
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {[{ id: "all", name: "All stores" }, ...tenants.map((t) => ({
+              id: t.tenant_id,
+              name: t.tenant_name || t.tenant_id,
+            }))].map((t) => {
+              const count =
+                t.id === "all"
+                  ? conversations.length
+                  : conversations.filter((c) => c.tenant_id === t.id).length;
+              const selected = tenantFilter === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTenantFilter(t.id)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                    selected
+                      ? "border-indigo-600 bg-indigo-600 text-white"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  {t.name}
+                  <span className={selected ? "ml-1 text-indigo-100" : "ml-1 text-slate-400"}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
@@ -273,15 +365,24 @@ export default function ConversationsWorkspace({
                           <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
                             AI replying
                           </span>
+                        ) : conv.handled_by === "human" ? (
+                          <span className="shrink-0 rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700">
+                            Human
+                          </span>
                         ) : liveStatus === "resolved" ? (
                           <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                             Resolved
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                        Visitor: {conv.visitor_id}
-                      </p>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {tenantNameById[conv.tenant_id || ""] || conv.tenant_id || "Unknown store"}
+                        </span>
+                        <p className="truncate font-mono text-[11px] text-slate-500">
+                          {conv.visitor_id}
+                        </p>
+                      </div>
                     </div>
                     <span className="shrink-0 text-[11px] text-slate-400">
                       {formatShortDate(conv.created_at)}
@@ -317,8 +418,19 @@ export default function ConversationsWorkspace({
                 "active"
               }
               reconnectTick={reconnectTick}
+              onHandledByChange={(handledBy) => {
+                const convId = activeConversation.conversation_id;
+                setConversations((prev) =>
+                  prev.map((c) =>
+                    c.conversation_id === convId
+                      ? { ...c, handled_by: handledBy }
+                      : c,
+                  ),
+                );
+              }}
               onUpdateStatus={(status) => {
-                wsClientRef.current?.updateConversationStatus(
+                const tid = activeConversation.tenant_id || "";
+                wsClientsRef.current[tid]?.updateConversationStatus(
                   activeConversation.conversation_id,
                   status,
                 );

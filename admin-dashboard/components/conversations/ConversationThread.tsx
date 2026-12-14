@@ -4,9 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import MarkdownContent from "./MarkdownContent";
 import {
   getConversationMessages,
+  releaseConversation,
+  sendAgentMessage,
+  takeOverConversation,
   type AdminConversation,
   type AdminMessage,
 } from "@/lib/admin-api";
+import { getActiveTenantId } from "@/lib/admin-storage";
 import type {
   AdminWsMessageCreatedData,
   ConversationLiveStatus,
@@ -18,6 +22,8 @@ interface ConversationThreadProps {
   liveStatus?: ConversationLiveStatus;
   reconnectTick?: number;
   onUpdateStatus?: (status: "active" | "resolved") => void;
+  /** Called after Take over / Leave succeeds, so the list can show it too */
+  onHandledByChange?: (handledBy: string) => void;
 }
 
 function formatDateTime(iso?: string | null): string {
@@ -59,6 +65,7 @@ export default function ConversationThread({
   liveStatus = "active",
   reconnectTick = 0,
   onUpdateStatus,
+  onHandledByChange,
 }: ConversationThreadProps) {
   const [messages, setMessages] = useState<AdminMessage[]>([]);
   const [productsByMessageId, setProductsByMessageId] = useState<
@@ -67,6 +74,66 @@ export default function ConversationThread({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  // --- Human takeover ---
+  const isHumanHandling = conversation.handled_by === "human";
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [reply, setReply] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+
+  const tenantId = conversation.tenant_id || getActiveTenantId();
+
+  const handleTakeOver = async () => {
+    setHandoffBusy(true);
+    setHandoffError(null);
+    console.log("[handoff] take over clicked", conversation.conversation_id);
+    try {
+      const res = await takeOverConversation(tenantId, conversation.conversation_id);
+      console.log("[handoff] take over response", res);
+      onHandledByChange?.("human");
+    } catch (err) {
+      console.error("[handoff] take over failed", err);
+      setHandoffError(err instanceof Error ? err.message : "Take over failed.");
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  const handleLeave = async () => {
+    setHandoffBusy(true);
+    setHandoffError(null);
+    console.log("[handoff] leave clicked", conversation.conversation_id);
+    try {
+      const res = await releaseConversation(tenantId, conversation.conversation_id);
+      console.log("[handoff] leave response", res);
+      onHandledByChange?.("ai");
+    } catch (err) {
+      console.error("[handoff] leave failed", err);
+      setHandoffError(err instanceof Error ? err.message : "Leave failed.");
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = reply.trim();
+    if (!text) return;
+    setSendingReply(true);
+    setHandoffError(null);
+    try {
+      const saved = await sendAgentMessage(tenantId, conversation.conversation_id, text);
+      console.log("[handoff] agent reply saved", saved);
+      setMessages((prev) => mergeAdminMessages(prev, [saved]));
+      setReply("");
+    } catch (err) {
+      console.error("[handoff] agent reply failed", err);
+      setHandoffError(err instanceof Error ? err.message : "Failed to send reply.");
+    } finally {
+      setSendingReply(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -174,6 +241,25 @@ export default function ConversationThread({
         </div>
 
         <div className="flex items-center gap-2">
+          {isHumanHandling ? (
+            <button
+              type="button"
+              disabled={handoffBusy}
+              onClick={handleLeave}
+              className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+            >
+              {handoffBusy ? "Leaving..." : "Leave (back to AI)"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={handoffBusy}
+              onClick={handleTakeOver}
+              className="rounded-lg bg-violet-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-violet-700 disabled:opacity-50"
+            >
+              {handoffBusy ? "Taking over..." : "Take over"}
+            </button>
+          )}
           {onUpdateStatus && (
             <button
               type="button"
@@ -207,7 +293,17 @@ export default function ConversationThread({
           </div>
         ) : (
           messages.map((msg) => {
+            if (msg.role === "system") {
+              return (
+                <div key={msg.message_id} className="flex justify-center">
+                  <span className="rounded-full bg-slate-200/70 px-3 py-1 text-[11px] font-medium text-slate-600">
+                    {msg.content}
+                  </span>
+                </div>
+              );
+            }
             const isUser = msg.role === "user";
+            const isAgent = msg.role === "agent";
             return (
               <div
                 key={msg.message_id}
@@ -219,12 +315,14 @@ export default function ConversationThread({
                   className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-2xs ${
                     isUser
                       ? "rounded-bl-md border border-slate-200 bg-white text-slate-800"
-                      : "rounded-br-md bg-indigo-600 text-white"
+                      : isAgent
+                        ? "rounded-br-md bg-violet-600 text-white"
+                        : "rounded-br-md bg-indigo-600 text-white"
                   }`}
                 >
                   <div className="mb-1 flex items-center gap-2 text-[11px] opacity-80">
                     <span className="font-semibold">
-                      {isUser ? "User" : "AI"}
+                      {isUser ? "User" : isAgent ? "Agent" : "AI"}
                     </span>
                     {msg.created_at && (
                       <>
@@ -266,6 +364,56 @@ export default function ConversationThread({
         )}
         <div ref={bottomRef} />
       </div>
+
+      {/* Human takeover reply box (only while this admin has taken over) */}
+      {handoffError && (
+        <div className="border-t border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-700">
+          {handoffError}
+        </div>
+      )}
+      {isHumanHandling ? (
+        <form
+          onSubmit={handleSendReply}
+          className="flex items-center gap-2 border-t border-slate-200 bg-white px-5 py-3"
+        >
+          <input
+            type="text"
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+            placeholder="Reply to the customer as a human agent..."
+            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+          />
+          <button
+            type="submit"
+            disabled={sendingReply || !reply.trim()}
+            className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-violet-700 disabled:opacity-50"
+          >
+            {sendingReply ? "Sending..." : "Send"}
+          </button>
+          <button
+            type="button"
+            disabled={handoffBusy}
+            onClick={handleLeave}
+            className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-medium text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+          >
+            {handoffBusy ? "Leaving..." : "Leave"}
+          </button>
+        </form>
+      ) : (
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-2.5">
+          <span className="text-xs text-slate-500">
+            The AI is answering this chat.
+          </span>
+          <button
+            type="button"
+            disabled={handoffBusy}
+            onClick={handleTakeOver}
+            className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-violet-700 disabled:opacity-50"
+          >
+            {handoffBusy ? "Taking over..." : "Take over"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
